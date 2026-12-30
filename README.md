@@ -9,6 +9,8 @@
 >
 > In unpatched kernels, changing a page's `wimg` while UAT still maps it **silently updates `vm_page` `wimg` bits, CPU PTE cache attributes, and pushes an SPTM batch cache-attribute update via GENTER function `0x15` (`21`)** — with zero UAT-unmap or SPTM-mapping-refcount precondition.
 >
+> **Update 2 (kernel-verified UAT-leaf ground truth on `24A437`, 2026-12-31)**: Using XNU's SPTM region-table `PA→kva` translation we directly read live UAT (`type=24`) page tables and verified that Metal buffer pages have UAT `UNCACHED` (`memattr=2`) leaf PTEs. Changing `wimg` via `MAP_MEM_ONLY` on these pages changed `vm_page.wimg` (`0→7` `IO` / `0→6` `WCOMB`) **without changing the UAT leaf PTE or FTE refcnts** (SPTM `func 0x15` only updates PAPT cache attributes, never UAT PTEs). Because these UAT mappings are `UNCACHED`, holding `wimg` split still showed `0` mismatches in 5,400 GPU→CPU coherence rounds. **Still NO SPTM bypass demonstrated**; linkage to SL4TER remains unproven. See [Section 6 of REAL_DEVICE_RESULTS.md](REAL_DEVICE_RESULTS.md) and [new evidence JSON](evidence/wimg_three_way_uat_ground_truth.json).
+>
 > **Update (real-device tested on `iPhone14,7` `27.0 24A437`)**: Pure userland (`uid = 501`, no kernel R/W) `mach_make_memory_entry` `MAP_MEM_ONLY` calls on a GPU-touched Metal buffer returned **`KERN_SUCCESS` (`0`)** with no panic (whereas 27.3 would panic). However, immediate CPU↔GPU Blit coherency canaries showed **`0/16384` mismatches** for both `WCOMB` and `MAP_MEM_IO`. Full raw results: [REAL_DEVICE_RESULTS.md](REAL_DEVICE_RESULTS.md). **No SPTM bypass is claimed.**
 
 ---

@@ -1,0 +1,313 @@
+{
+  "title": "24A437 live UAT-leaf wimg three-way non-synchronization and reachability boundary evidence",
+  "date": "2026-12-31",
+  "device": "iPhone14,7 (A15 / T8110)",
+  "os_version": "27.0 (24A437)",
+  "sptm_version": "SPTM-820.0.22 (matches local device SPTM build)",
+  "scope_and_non_claims": {
+    "sptm_bypassed": false,
+    "linked_to_slaters_bug_confirmed": false,
+    "status": "Strong candidate mechanism component confirmed at attribute level; NOT an exploit primitive and NOT a demonstrated SPTM bypass",
+    "credits": "External SPTM bypass demonstration: SL4TER (@S14T3R). Real-device endorsement/verification context: Johnny (@0xjohnny) / Terminus. Non-b3 patch clarification: opa334. Independent XNU guard reverse engineering and public candidate analysis in this repo are ours."
+  },
+  "uat_page_table_walk_method": {
+    "xnu_sptm_pa_to_kva_helper_unslid_va": "0xfffffff00aa025f0",
+    "region_count_pointer_global_unslid_va": "0xfffffff007c5f530",
+    "region_array_pointer_global_unslid_va": "0xfffffff007c5f538",
+    "region_entry_format": "24 bytes: {pa_start u64 @+0, va_base u64 @+8, page_count u32 @+16}; kva = va_base + (pa - pa_start) for pa in [pa_start, pa_start + page_count*0x4000)",
+    "validation": "Self-check: XNU's FTE array base (tblBase) lies inside region[0]'s VA window. All FTE frame_type==24 (XNU_IOMMU) pages were read via this official kva (167/167 in 399 ms, 175/175 in 419 ms in another run) instead of blind paddr+delta physical-aperture scans.",
+    "sptm_xnu_iommu_frame_type": 24,
+    "state_object_summary": {
+      "endpoint_arg1": "physical address of state_object (frame must have FTE frame_type==24 XNU_IOMMU)",
+      "fields": {
+        "+0 u8": "type (subset of 0x05 or 0x0e bits)",
+        "+8 u64": "ttbr0 root table PA",
+        "+16 u64": "ttbr1 root table PA (type==4)",
+        "+24 u16": "context_id (<=0x40 or 0xFFFF)",
+        "+26 u8": "current_state (2 = READY)"
+      },
+      "walker_function_va": "0xfffffff0270ace00",
+      "indices": {
+        "L1": "(*(uint64_t*)(G+424) & vaddr) >> 36",
+        "L2": "(vaddr >> 25) & 0x7ff",
+        "L3": "(vaddr >> 14) & 0x7ff"
+      },
+      "descriptor_valid_rule": "(tte & 3) == 3",
+      "next_table_or_leaf_pa_mask": "0xFFFFFFFFF000"
+    }
+  },
+  "uat_leaf_pte_and_options_lut": {
+    "map_continue_true_va": "0xfffffff0270ada40",
+    "fixed_pte_bits": [
+      "bit10 (0x400)",
+      "bit55 (0x0080000000000000)"
+    ],
+    "pte_pa_mask": "0xFFFFFFFFF000",
+    "memattr_rule": "UAT memattr = (pte >> 2) & 7 (bits [4:2] of PTE): 0 = MEMATTR_CACHED, 2 = UNCACHED. (pte & 0x1c) == 0 is equivalent to options & 0xc == 0 in EP5 synthesis.",
+    "options_lut_va": "0xfffffff0270199b0",
+    "options_index_formula": "idx = ((options >> 8) & 3) | ((options & 3) << 2)",
+    "key_lut_simulations": [
+      {
+        "options": "0x3 (sel 6 window)",
+        "lut_byte": "0x6",
+        "pte_low": "0x3",
+        "memattr": "0 (CACHED)",
+        "refcnt_field": "FTE+8 read_refcnt"
+      },
+      {
+        "options": "0x2 / 0x103",
+        "memattr": "0 (CACHED)",
+        "refcnt_field": "FTE+8 read_refcnt"
+      },
+      {
+        "options": "0x202 / 0x303",
+        "memattr": "0 (CACHED)",
+        "refcnt_field": "FTE+0xc write_exec_refcnt"
+      },
+      {
+        "options": "0x308 (sel 8 default)",
+        "lut_byte": "0xa",
+        "pte_low": "0xb",
+        "memattr": "2 (UNCACHED)",
+        "refcnt_field": "FTE+0xc write_exec_refcnt"
+      }
+    ]
+  },
+  "three_way_wimg_non_sync_samples": [
+    {
+      "run_label": "opts0_mode2_IO",
+      "user_va": "0x10f550000",
+      "target_pa": "0x889c5c000",
+      "fte_c8_initial": 0,
+      "fte_c12_initial": 2,
+      "map_mem_mode": 2,
+      "wimg_before": 0,
+      "wimg_during": 7,
+      "wimg_hold": 7,
+      "wimg_restored": 0,
+      "uat_pte_before": "0xc0000889c5cc8b",
+      "uat_pte_during": "0xc0000889c5cc8b",
+      "uat_pte_changed": false
+    },
+    {
+      "run_label": "opts0_mode2_IO",
+      "user_va": "0x10f800000",
+      "target_pa": "0x95716c000",
+      "fte_c8_initial": 0,
+      "fte_c12_initial": 2,
+      "map_mem_mode": 2,
+      "wimg_before": 0,
+      "wimg_during": 7,
+      "wimg_hold": 7,
+      "wimg_restored": 0,
+      "uat_pte_before": "0xc000095716cc8b",
+      "uat_pte_during": "0xc000095716cc8b",
+      "uat_pte_changed": false
+    },
+    {
+      "run_label": "opts0_mode2_IO",
+      "user_va": "0x10f694000",
+      "target_pa": "0x907758000",
+      "fte_c8_initial": 0,
+      "fte_c12_initial": 2,
+      "map_mem_mode": 2,
+      "wimg_before": 0,
+      "wimg_during": 7,
+      "wimg_hold": 7,
+      "wimg_restored": 0,
+      "uat_pte_before": "0xc0000907758c8b",
+      "uat_pte_during": "0xc0000907758c8b",
+      "uat_pte_changed": false
+    },
+    {
+      "run_label": "opts0_mode2_IO",
+      "user_va": "0x10f7dc000",
+      "target_pa": "0x8e6d50000",
+      "fte_c8_initial": 0,
+      "fte_c12_initial": 2,
+      "map_mem_mode": 2,
+      "wimg_before": 0,
+      "wimg_during": 7,
+      "wimg_hold": 7,
+      "wimg_restored": 0,
+      "uat_pte_before": "0xc00008e6d50c8b",
+      "uat_pte_during": "0xc00008e6d50c8b",
+      "uat_pte_changed": false
+    },
+    {
+      "run_label": "opts0_mode4_WCOMB_repeat",
+      "user_va": "0x10f550000",
+      "target_pa": "0x889c5c000",
+      "fte_c8_initial": 0,
+      "fte_c12_initial": 2,
+      "map_mem_mode": 4,
+      "wimg_before": 0,
+      "wimg_during": 6,
+      "wimg_hold": 6,
+      "wimg_restored": 0,
+      "uat_pte_before": "0xc0000889c5cc8b",
+      "uat_pte_during": "0xc0000889c5cc8b",
+      "uat_pte_changed": false
+    },
+    {
+      "run_label": "opts0_mode4_WCOMB_repeat",
+      "user_va": "0x10f800000",
+      "target_pa": "0x95716c000",
+      "fte_c8_initial": 0,
+      "fte_c12_initial": 2,
+      "map_mem_mode": 4,
+      "wimg_before": 0,
+      "wimg_during": 6,
+      "wimg_hold": 6,
+      "wimg_restored": 0,
+      "uat_pte_before": "0xc000095716cc8b",
+      "uat_pte_during": "0xc000095716cc8b",
+      "uat_pte_changed": false
+    },
+    {
+      "run_label": "opts0_mode4_WCOMB_repeat",
+      "user_va": "0x10f694000",
+      "target_pa": "0x907758000",
+      "fte_c8_initial": 0,
+      "fte_c12_initial": 2,
+      "map_mem_mode": 4,
+      "wimg_before": 0,
+      "wimg_during": 6,
+      "wimg_hold": 6,
+      "wimg_restored": 0,
+      "uat_pte_before": "0xc0000907758c8b",
+      "uat_pte_during": "0xc0000907758c8b",
+      "uat_pte_changed": false
+    },
+    {
+      "run_label": "opts0_mode4_WCOMB_repeat",
+      "user_va": "0x10f7dc000",
+      "target_pa": "0x8e6d50000",
+      "fte_c8_initial": 0,
+      "fte_c12_initial": 2,
+      "map_mem_mode": 4,
+      "wimg_before": 0,
+      "wimg_during": 6,
+      "wimg_hold": 6,
+      "wimg_restored": 0,
+      "uat_pte_before": "0xc00008e6d50c8b",
+      "uat_pte_during": "0xc00008e6d50c8b",
+      "uat_pte_changed": false
+    },
+    {
+      "run_label": "opts1_mode2_IO",
+      "user_va": "0x10fa68000",
+      "target_pa": "0x953ca4000",
+      "fte_c8_initial": 0,
+      "fte_c12_initial": 2,
+      "map_mem_mode": 2,
+      "wimg_before": 0,
+      "wimg_during": 7,
+      "wimg_hold": 7,
+      "wimg_restored": 0,
+      "uat_pte_before": "0xc0000953ca4c8b",
+      "uat_pte_during": "0xc0000953ca4c8b",
+      "uat_pte_changed": false
+    },
+    {
+      "run_label": "opts1_mode2_IO",
+      "user_va": "0x10fa10000",
+      "target_pa": "0x92a344000",
+      "fte_c8_initial": 0,
+      "fte_c12_initial": 2,
+      "map_mem_mode": 2,
+      "wimg_before": 0,
+      "wimg_during": 7,
+      "wimg_hold": 7,
+      "wimg_restored": 0,
+      "uat_pte_before": "0xc000092a344c8b",
+      "uat_pte_during": "0xc000092a344c8b",
+      "uat_pte_changed": false
+    },
+    {
+      "run_label": "opts1_mode2_IO",
+      "user_va": "0x10fa6c000",
+      "target_pa": "0x8ccd20000",
+      "fte_c8_initial": 0,
+      "fte_c12_initial": 2,
+      "map_mem_mode": 2,
+      "wimg_before": 0,
+      "wimg_during": 7,
+      "wimg_hold": 7,
+      "wimg_restored": 0,
+      "uat_pte_before": "0xc00008ccd20c8b",
+      "uat_pte_during": "0xc00008ccd20c8b",
+      "uat_pte_changed": false
+    },
+    {
+      "run_label": "opts1_mode2_IO",
+      "user_va": "0x10f8dc000",
+      "target_pa": "0x8b2400000",
+      "fte_c8_initial": 0,
+      "fte_c12_initial": 2,
+      "map_mem_mode": 2,
+      "wimg_before": 0,
+      "wimg_during": 7,
+      "wimg_hold": 7,
+      "wimg_restored": 0,
+      "uat_pte_before": "0xc00008b2400c8b",
+      "uat_pte_during": "0xc00008b2400c8b",
+      "uat_pte_changed": false
+    }
+  ],
+  "selector_leaf_diff_findings": {
+    "baseline_uat_bit55_leaves": 823,
+    "sel6_8_queues_kept_alive": {
+      "kr_all": 0,
+      "new_uat_leaves": 33,
+      "new_memattr0_cached_leaves_in_one_table": 16,
+      "observation": "Same physical pages (e.g. 0x8efa3c000, 0x91396c000) simultaneously appeared with a memattr=2 UNCACHED UAT leaf PTE (0xc00008efa3cc8b) in one UAT page-table page and a memattr=0 MEMATTR_CACHED UAT leaf PTE (0xc00008efa3c443) in another UAT page-table page."
+    },
+    "sel8_plus_sel11_mode5": {
+      "sel11_abi": "io_call(conn, 11, {rid, 5}, nil, 0, 1)",
+      "sel11_success": "8/8 kr=0",
+      "new_uat_leaves": 32,
+      "memattr": "2 (UNCACHED)"
+    }
+  },
+  "held_wimg_split_cross_domain_coherence_test": {
+    "groups": 18,
+    "split_rounds_total": 5400,
+    "rounds_with_any_mismatch": 0,
+    "mismatched_bytes_total": 0,
+    "gpu_status_errors": 0,
+    "post_restore_mismatched_bytes": 0
+  },
+  "sptm_func21_and_papt_audit": {
+    "function_id": 21,
+    "name": "SPTM_FUNCTIONID_UPDATE_DISJOINT_MULTIPAGE / sptm_update_disjoint_multipage",
+    "handler_va": "0xfffffff0270eeb48",
+    "batch_item_24_bytes": {
+      "+0": "paddr",
+      "+8": "64-bit option/descriptor word (w21 low 32 bits)",
+      "+0x10": "u32",
+      "+0x14": "u32 flags w19 (bit9 0x200 = skip item)"
+    },
+    "shared_pin_behavior": "Adds +2 shared pin on FTE+0 during item processing and releases -2 on exit.",
+    "papt_update_mapping_call_site": "0xfffffff0270eed28..0xfffffff0270eed48 -> callee 0xfffffff0270d1924",
+    "exact_arguments": {
+      "w1": "0xff (no permission update)",
+      "w2": "(w21 >> 2) & 7 (cache attribute index)",
+      "w3_flags": "((w19 & 0x100) ? 0x80 : 0) | ((w19 & 0x20) ? 2 : 0) -> in {0x00,0x02,0x80,0x82}"
+    },
+    "papt_update_mapping_flags_meaning": {
+      "bit0 (0x1)": "permission update — never set by func 0x15; callee requires FTE+0 retype lock and non-0xff w1",
+      "bit1 (0x2)": "write w2 into PAPT PTE bits [4:2] (cache attribute) — controlled by batch flag 0x20",
+      "bit6 (0x40)": "L2 cache maintenance helper 0xfffffff0270a3fc4 — NEVER set by func 0x15",
+      "bit7 (0x80)": "skip TLBI — controlled by batch flag 0x100; when clear and entry valid, PAPT TLBI with dsb ishst / dsb ish"
+    }
+  },
+  "sandbox_reachability_boundaries": {
+    "sel8_mapOptions_truncation": "Fixed-GVA sel 8 mapOptions limited to low 8 bits (<=0x83), yields only UAT options 0x108 / 0x308 (both memattr=2 UNCACHED).",
+    "mapWithAddress": "Zero Set A outputs in exhaustive simulation.",
+    "sel8_nonzero_resType_rejections": "resType=64, resType=128 (non-zero aligned client addr), resType=130 (IOSurface ID) all returned 0xe00002be on clientType=1 sandbox.",
+    "bare_iosurface": "0/3 bare IOSurfaces appeared in UAT leaf target pages.",
+    "pmap_batch_set_cache_attributes_internal": "24A437 VA 0xfffffff00a341f58 (10 direct callers; all besides mach_make_memory_entry paths are internal VM routines).",
+    "unbridged_gap": "Pages with user VA usable by MAP_MEM_ONLY in sandbox map into UAT as UNCACHED; UAT MEMATTR_CACHED source (sel 6 window) lives on kernel window-pool pages without user VA."
+  }
+}

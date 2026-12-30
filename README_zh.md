@@ -7,9 +7,11 @@
 >
 > 该守卫在 **`27.0` `24A437`、`27.2` `24B119`、`27.2.1` `24B156` 中完全不存在**（已直接从苹果官方 IPSW 的 `iPhone14,7` `kernelcache.release.iphone14b` 核验）。
 
+> **最新真机内核级验证更新（2026-12-31，`24A437`，见 [REAL_DEVICE_RESULTS.md](REAL_DEVICE_RESULTS.md) 第 6 节与 [新增证据 JSON](evidence/wimg_three_way_uat_ground_truth.json)）**：用 XNU 自带的 SPTM 区域表 `PA→kva` 转换直读活跃 UAT（`type=24`）页表，证实 Metal buffer 页确实映射在 UAT 叶子表且 UAT `memattr=2`（非缓存）。用 `MAP_MEM_ONLY` 把这些页的 CPU `wimg` 改成 `IO`（7）/`WCOMB`（6）并持续 100ms，**UAT 叶子 PTE 原值与 FTE 映射引用计数均保持不变**（SPTM `func 0x15` 机器码证实它只按 flags 更新 PAPT 缓存属性，从不改 UAT PTE 或刷 GMMU TLB）。但因这些 UAT 映射本身是非缓存（UNCACHED），在 `wimg` 持续保持分裂态的 5,400 轮 GPU Blit→CPU 一致性测试中仍为 **0 错配**；唯一产 UAT `MEMATTR_CACHED` 的沙盒入口（`sel 6` 窗口）其物理页无用户态映射地址。**因此这验证了“三方属性不同步”机理，但仍未绕过 SPTM，与 SL4TER 洞的关联仍为强候选未证实。**
+
 ## 0. 诚实声明与归属（必读）
 
-- **我们没有绕过 SPTM，也绝不冒称首个 SPTM 绕过。** 本仓库全部成果来自纯本地离线反汇编，**零真机测试**。
+- **我们没有绕过 SPTM，也绝不冒称首个 SPTM 绕过。** 初始版本差异与守卫分析来自纯本地离线反汇编；后续在真机做了用户态可达性与内核只读交叉验证（见 `REAL_DEVICE_RESULTS.md`），确认了用户态 `MAP_MEM_ONLY` 可达与三方属性不同步，但**未实现 SPTM 绕过**。
 - **这是 SL4TER 那个“非 b3 diff”洞的强候选修复点，尚未 100% 钉死**：因为 SL4TER 与 Dopamine 官方尚未公开源码。是否就是同一个洞，等官方发码后可立刻交叉裁决。
 - **不含可运行的 SPTM 绕过 PoC**，只提供精确地址、机器码、调用链与反编译伪码。
 - **外部成果归属**：SPTM 绕过由 **SL4TER（`@S14T3R`）** 公开演示（iPhone 16 Pro / iOS 27.0.1）；**Johnny（`@0xjohnny`，Terminus / Revealer 团队）** 配合 Terminus 真机背书（已测 A16/A18）；**opa334（Dopamine 作者）** 澄清“不是 b3 diff 那个洞，是另一个不同的 bug”。本仓库的 XNU 差分、地址定位与机制分析均为我们独立离线完成。
