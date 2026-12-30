@@ -45,3 +45,30 @@ Plausible explanations for the coherent post-change results:
 3. It may not be the specific primitive used by SL4TER's exploit at all (SL4TER's source is still unpublished, so linkage is unconfirmed).
 
 We are publishing these real-device negatives alongside the positive reachability result so readers do not mistake "`kr = 0`" for a demonstrated SPTM bypass.
+
+
+---
+
+## 5. Update (2026-12-31): Kernel-Read-Verified Ground Truth (`vm_page.wimg` & Live CPU PTEs)
+
+Using Terminus kernel read access in **strictly read-only** mode (`krw_kreadbuf` only, **zero kernel writes** by our module) running on `iPhone14,7` `24A437`, we read the live hardware page tables (via `pmap` root virtual address `pmap+0` and 16 KB three-level walk) and the `vm_pages` array (`first_ppnum` / `vm_page` stride 64 B, `wimg` bits at `vm_page+0x38`) **before and after** the same `mach_make_memory_entry` `MAP_MEM_ONLY` call on a GPU-Blit-touched `MTLBuffer`.
+
+### 5.1 Confirmed: `wimg` and live CPU PTE memory attributes really change
+With `MAP_MEM_ONLY + MAP_MEM_WCOMB (4)` (`perm = 0x4010003`, 4 pages / 64 KB):
+- **Before**: all 4 pages had `vm_page.wimg = 0` and CPU PTE `0x00600008...0e43` (`AttrIndx = 0`, `SH = 2`).
+- Call returns **`krC = 0`** (6–37 µs).
+- **Immediately after**: all 4 pages had **`vm_page.wimg = 6`** and **CPU PTE `0x00600008...0c47`** — i.e. **`AttrIndx: 0 → 1` and `SH: 2 → 0`** — with physical page bases unchanged.
+- The modified PTE values **persisted** even after subsequent GPU Blit traffic (re-read via KRW after GPU canaries).
+
+### 5.2 Sequential post-change tests still show no aliasing or remap fault
+On a clean resident process (kept alive without exiting; phone stayed on `24A437` with no panic):
+- Post-change bidirectional CPU↔GPU Blit canaries: `status = 4`, **`0 / 16384` mismatches**.
+- **Unmap + remap canary**: after filling pages with `0x66` on GPU, `vm_deallocate` of the original CPU VA (`kr = 0`, keeping the `parentPort` named entry alive), then re-mapping that named entry via `vm_map(..., parentPort, ...)` (`kr = 0`):
+  - New mapping reads **`0x66666666` in all `16384 / 16384` words** (`0` zero words, `0` corrupted words);
+  - KRW confirms `newVA` maps the **exact same physical page** and carries a valid PTE with the new `AttrIndx=1`/`SH=0` bits; CPU reads return correct data and SPTM raises no error.
+
+### 5.3 Interpretation of the ground-truth results
+- **Not a no-op**: `MAP_MEM_ONLY` genuinely rewrites physical-page `wimg` state and live CPU PTE memory-attribute/shareability bits on UAT/GPU-mapped pages from pure userland, and returns `KERN_SUCCESS` on iOS 27.0 (whereas iOS 27.3 would hard-panic).
+- **Why no simple aliasing**: because `pmap_batch_set_cache_attributes_internal` batches these updates into `sptm_ops` executed by SPTM (rather than XNU privately bypassing SPTM), sequential changes are handled consistently enough that ordinary DMA/BLT and remap paths see correct data.
+- **What remains untested**: the 27.3 guard checks `sptm_paddr_is_inflight` *before* `sptm_paddr_is_last_mapping`, suggesting the protected case could be a **concurrent race** (changing `wimg` concurrently while the frame is undergoing an in-flight SPTM transition/retype), which single-threaded sequential tests cannot hit.
+- **Bottom line**: Still **no SPTM bypass demonstrated**, and linkage to SL4TER's unpublished exploit remains **unproven**.
