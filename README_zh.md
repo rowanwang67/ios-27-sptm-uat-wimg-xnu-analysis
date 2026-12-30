@@ -1,6 +1,6 @@
 # iOS 27.3 新增 `pmap_check_uat_wimg_change` 硬守卫：纯离线二进制差分逆向报告
 
-[English README](README.md) · [独立校验脚本](scripts/verify_wimg_guard.py) · [证据 JSON 与哈希](evidence/wimg_uat_evidence.json)
+[English README](README.md) · [独立校验脚本](scripts/verify_wimg_guard.py) · [证据 JSON](evidence/wimg_uat_evidence.json) · **[真机实测结果（24A437）](REAL_DEVICE_RESULTS.md)**
 
 > **核心结论（纯离线机器码证据）**
 > iOS **27.3**（内核编译时间 **2026-11-14**，`xnu-13432.62.1~10`）在 `pmap.c` 的 **`pmap_batch_set_cache_attributes_internal`** 里**首次**内联加入了一个守卫：如果目标物理页在 SPTM 帧表里**仍有映射引用（`sptm_paddr_is_last_mapping` 判定引用计数非零，可能仍被 GPU UAT 页表映射）**，直接触发**不可返回的 `_panic`**。
@@ -113,3 +113,13 @@ python3 scripts/verify_wimg_guard.py ./out/com.apple.kernel
    - `ne_flags` 来源（`0x2c4ae4..0x2c4af8`）：bits 8..10 = `permission & 7`（所以创建命名项时传 `VM_PROT_READ|VM_PROT_WRITE = 3` 就会置位 bit9 `0x200`），低字节 = `permission >> 24`（初始缓存模式）；非 `MAP_MEM_VM_SHARE` 时创建即置 `0x1000`。
 2. **两步用户态调用形态（逻辑已闭合，真机 MIG 接受度未测）**：先不带 `MAP_MEM_ONLY` 在自己已映射的 buffer 地址上建命名项 `parent_port`（低 3 位权限传 `3`），再带 `MAP_MEM_ONLY` 和另一个 `MAP_MEM_*` 模式以 `parent_handle = parent_port` 调用。
 3. **重大安全警告（离线发现的独立 panic 雷）**：`MAP_MEM_ONLY` 分支在 `24A437` `0xfffffff00a2c409c` **无 NULL 判空地直接解引用 `[x19+0x30]`**。若 `parent_handle` 传 `MACH_PORT_NULL`（`0`），`x19=0` 会读地址 **`0x30`**，**直接引发内核空指针解引用 panic**！测试时 `MAP_MEM_ONLY` 绝不能配 `MACH_PORT_NULL`。
+
+
+---
+
+## 真机实测更新（`iPhone14,7` iOS 27.0 `24A437`，2026-12-31）
+
+详见 [REAL_DEVICE_RESULTS.md](REAL_DEVICE_RESULTS.md)。核心事实（全程 `BuildVersion=24A437` 未变）：
+1. **纯用户态可达性坐实**：在 `uid=501` 普通沙盒 App 里（零内核读写、零 Terminus、零 `unsafe_krw`），对刚经默认单例 GPU Blit 触碰的 `MTLBuffer`（`gpuAddress=0x1500068000`）用 `mach_make_memory_entry` 建命名项（`kr=0`）并跑 `MAP_MEM_ONLY` 权限干跑（`kr=0`），随后**真改 `wimg` 为 `WCOMB`（`krC=0`，26–37µs）或 `MAP_MEM_IO`（`krC=0`，36µs）均返回 `KERN_SUCCESS` 且不 panic**——即 27.3 新 `_panic` 守卫禁止的状态迁移在 27.0 确实能被纯用户态调用执行。
+2. **阴性结果同样如实记录**：改后立刻做双向 CPU↔GPU Blit 金丝雀读写，两次模式全部 `status=4` 且 **`mismatches=0/16384`**，**未观察到简单的即时缓存别名不一致**。
+3. **诚实结论修正**：`krC=0` 证明了“用户态能触发该状态变化且 27.3 的守卫在防一个真实可触发的调用”，但**不等于 SPTM 绕过**。若该守卫确实在补安全漏洞而非纯防御加固，其危害更可能是**延迟的**（如后续 retype/页表迁移依赖帧缓存属性元数据或缓存刷新窗口才显现），而非立即 Blit 不一致。它究竟是不是 SL4TER 的洞仍未证实（SL4TER 源码尚未公开）。

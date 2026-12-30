@@ -1,6 +1,6 @@
 # iOS 27.3 XNU Guard `pmap_check_uat_wimg_change` — Independent Binary-Diff Reverse Engineering of a Candidate UAT / SPTM State-Confusion Fix
 
-[中文版本 README](README_zh.md) · [Verification Script](scripts/verify_wimg_guard.py) · [Evidence JSON + SHA-256](evidence/wimg_uat_evidence.json)
+[中文版本 README](README_zh.md) · [Verification Script](scripts/verify_wimg_guard.py) · [Evidence JSON](evidence/wimg_uat_evidence.json) · **[Real-Device Test Results (`24A437`)](REAL_DEVICE_RESULTS.md)**
 
 > **TL;DR**
 > iOS **27.3** (kernel built **2026-11-14**, `xnu-13432.62.1~10`) adds a **hard `_panic` tripwire** inside `pmap_batch_set_cache_attributes_internal` that forbids changing the `wimg` cache attributes of a physical page that still has **active SPTM-tracked mappings** (i.e., may still be mapped in GPU **UAT** page tables).
@@ -8,6 +8,8 @@
 > This guard is **completely absent** from `27.0` (`24A437`), `27.2` (`24B119`), and `27.2.1` (`24B156`) — verified directly on `iPhone14,7` (A15 / T8110) kernelcaches pulled over HTTP Range from official Apple IPSWs.
 >
 > In unpatched kernels, changing a page's `wimg` while UAT still maps it **silently updates `vm_page` `wimg` bits, CPU PTE cache attributes, and pushes an SPTM batch cache-attribute update via GENTER function `0x15` (`21`)** — with zero UAT-unmap or SPTM-mapping-refcount precondition.
+>
+> **Update (real-device tested on `iPhone14,7` `27.0 24A437`)**: Pure userland (`uid = 501`, no kernel R/W) `mach_make_memory_entry` `MAP_MEM_ONLY` calls on a GPU-touched Metal buffer returned **`KERN_SUCCESS` (`0`)** with no panic (whereas 27.3 would panic). However, immediate CPU↔GPU Blit coherency canaries showed **`0/16384` mismatches** for both `WCOMB` and `MAP_MEM_IO`. Full raw results: [REAL_DEVICE_RESULTS.md](REAL_DEVICE_RESULTS.md). **No SPTM bypass is claimed.**
 
 ---
 
@@ -18,7 +20,7 @@
 - Published so the community can immediately verify and cross-check the finding against their own kernels (and against SL4TER's / Dopamine's eventual source release).
 
 **What this repository is NOT:**
-- **We did NOT bypass SPTM, and we do not claim to have achieved SPTM bypass.** This analysis was done **100% offline with zero device runs**.
+- **We did NOT bypass SPTM, and we do not claim to have achieved SPTM bypass.** The initial binary diff analysis was offline; we have since run userland reachability and canary tests on a real `24A437` device (documented honestly in [REAL_DEVICE_RESULTS.md](REAL_DEVICE_RESULTS.md)), which confirmed userland `kr = 0` reachability but **no** SPTM bypass.
 - **Not confirmed to be the exact bug used by SL4TER.** It is a **strong, high-confidence candidate** based on patch location, patch semantics, and release-version fit. Final confirmation requires SL4TER's or Dopamine's published exploit source.
 - **Not a working exploit PoC.** Only untested pseudocode and the public API call path are provided. We deliberately do **not** ship untested code disguised as a working SPTM bypass.
 
