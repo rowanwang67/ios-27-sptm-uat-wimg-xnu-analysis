@@ -183,11 +183,19 @@ routine mach_make_memory_entry(
 
 ### 3.2 Machine-code verification of the `MAP_MEM_ONLY` path
 
-**In `24A437` (27.0, T8110) — verified end-to-end call chain:**
-1. `mach_make_memory_entry` internal body: **`0xfffffff00a2c3e48`** (identified via `vm_memory_entry.c` / `"mach_make_memory_entry can't handle SYMMETRIC object"` string reference).
-2. `mach_make_memory_entry` calls the `vm_object` wimg setter **`0xfffffff00a2d2fdc`** at **`0xfffffff00a2c4b08`**.
-3. `0xfffffff00a2d2fdc` updates `[object+0xae]` (object wimg byte) and calls **`pmap_batch_set_cache_attributes_internal` (`0xfffffff00a341f58`)** at **`0xfffffff00a2d3088`** with `update_pp_attr = 1`.
-4. `24A437` 9-byte `MAP_MEM` → internal `wimg` lookup table VA: **`0xfffffff007011618`** = `{0x80, 7, 11, 6, 18, 39, 22, 46, 38}`.
+**In `24A437` (27.0, T8110) — verified end-to-end `MAP_MEM_ONLY` chain directly on the 24A437 binary:**
+1. `mach_make_memory_entry` internal body: **`0xfffffff00a2c3e48`**.
+2. `0xfffffff00a2c3ea4: tbnz w3, #0x10, #0xfffffff00a2c4030` — `MAP_MEM_ONLY` (`0x10000`) branch target **`0xfffffff00a2c4030`**.
+3. Preconditions in `24A437` machine code:
+   - `0xfffffff00a2c409c: ldr w8, [x19, #0x30]` and `0x2c40a0: tbnz w8, #0xc, #0xfffffff00a2c40d0`: `parent_handle`'s named entry `ne_flags` (`[ne+0x30]`) **bit 12 (`0x1000`) must be set**, else `KERN_INVALID_ARGUMENT` (`4`).
+   - `0xfffffff00a2c40d0: lsr w22, w3, #0x18` (`w22 = GET_MAP_MEM(permission)`); `0x2c40d4..0x2c40e4`: passes if `w22 == (ne_flags & 0xff)` (parent's stored cache mode byte) **OR `ne_flags` bit 9 (`0x200`) is set**; otherwise returns `0x11` (17).
+   - `0xfffffff00a2c4104: mov x0, x19; bl #0xfffffff00a2aa7dc`: named-entry → backing `vm_object` accessor (resolves the memory object stored at `[ne+0x10]` to its underlying `vm_object` — **the same `vm_object` backing the named entry**, not a private page copy).
+4. `wimg` computation & non-mutation branches (`0xfffffff00a2c42c8..0x2c4314`):
+   - Lookup table VA **`0xfffffff007011618`** = `{128, 7, 11, 6, 18, 39, 22, 46, 38}`, indexed by **`(w22 - 1)`** (`sub w8, w22, #1` at `0x2c42cc`; bounds `<= 8` → `w22` in `1..9`).
+   - `0x2c42f0: cbz w22` (`MAP_MEM_NOOP`) **skips** the setter; `0x2c42f8: ldrb w8, [x0, #0xa6]` loads current object wimg (note offset is **`+0xa6` in `24A437`**, vs `+0xae` in `27.3` due to struct layout shift); `0x2c4300: b.eq #0x2c432c` **skips** the setter if `new_wimg == current_wimg`.
+   - Otherwise locks `vm_object` and calls the `vm_object` wimg setter **`0xfffffff00a2d2fdc`** at **`0xfffffff00a2c4314`** (`mov x0, x21` = `vm_object`, `mov x1, x20` = `new_wimg`). A second call site to the same setter exists at **`0xfffffff00a2c4b08`** in another branch of `mach_make_memory_entry` (the corresponding `27.3` block at `0x3369f0` is gated on effective write permission `tbnz w24, #1` and `MAP_MEM_VM_SHARE` clear).
+5. Setter → SPTM path: `0xfffffff00a2d2fdc` calls `pmap_batch_set_cache_attributes_internal` (**`0xfffffff00a341f58`**) at **`0xfffffff00a2d3088`** (`update_pp_attr = 1`).
+6. Where `ne_flags` bits come from when creating a named entry in `24A437`: at `0xfffffff00a2c4ae4..0x2c4af8`, `ne_flags` bits 8..10 = `w23` (`permission & 7` = low `VM_PROT_*` bits — so passing `VM_PROT_READ | VM_PROT_WRITE` (`3`) sets bit 9 `0x200`!), and `ne_flags` low byte = `w22` (`permission >> 24` initial `MAP_MEM_*` mode, `orr w9, w9, w22`). Without `MAP_MEM_VM_SHARE` (`0x400000`, bit 22 clear), creation sets `ne_flags` `0x1000` (`orr #0x1000`).
 
 **In `27.3` (same logic, plus the new panic guard) — instruction-level branch details:**
 - Entry `0xfffffff00a335cec`:
@@ -198,7 +206,7 @@ routine mach_make_memory_entry(
     - `parent_handle` resolved to a valid named entry `x19` (kobject type check `0x24`, `ne_flags` active check at `[x19+0x31]` bit 6 clear).
     - `ne_flags` (`[x19+0x30]`) **bit 12 (`0x1000`) must be set** (`tbnz w8, #0xc, 0x335f74` at `0x335f40`; `0x1000` is set during named-entry creation when `MAP_MEM_VM_SHARE` (`0x400000`) is **not** used).
     - `GET_MAP_MEM(permission)` (`lsr w22, w3, #0x18` at `0x335f74`) checked against `ne` permissions/byte flags (`ne_flags` bit 9 = `0x200` allows the change path).
-    - At `0x336150..0x336174`, `w22` (`MAP_MEM_*` value `1..9`) indexes the 9-byte table `0xfffffff007011788 = {128, 7, 11, 6, 18, 39, 22, 46, 38}` (`w22=0` uses `0x80`) producing `new_wimg` (`x20`). If `new_wimg != [object+0xae]`, locks the object and calls `0xa3452e0(object, new_wimg)` at **`0xfffffff00a336410`**, which invokes `pmap_batch_set_cache_attributes_internal` with `update_pp_attr=1`.
+    - At `0x336150..0x336174`, index is `(w22 - 1)` for `w22` (`MAP_MEM_*` value `1..9`) in the 9-byte table `0xfffffff007011788 = {128, 7, 11, 6, 18, 39, 22, 46, 38}` (`w22=0` uses default `0x80` and skips the setter). Exact `MAP_MEM_*` → internal `wimg` byte mapping (independently confirmed by both the table loop and the `0x33676c` jump-table switch): `MAP_MEM_NOOP (0)` → no change; `MAP_MEM_COPYBACK (1)` → `0x80` (128); `MAP_MEM_IO (2)` → `7`; `MAP_MEM_WTHRU (3)` → `11`; `MAP_MEM_WCOMB (4)` → `6`; `MAP_MEM_INNERWBACK (5)` → `18`; `MAP_MEM_POSTED (6)` → `39`; `MAP_MEM_RT (7)` → `22`; `MAP_MEM_POSTED_REORDERED (8)` → `46`; `MAP_MEM_POSTED_COMBINED_REORDERED (9)` → `38`. If `new_wimg != [object+0xae]`, locks the object and calls `0xa3452e0(object, new_wimg)` at **`0xfffffff00a336410`**, which invokes `pmap_batch_set_cache_attributes_internal` with `update_pp_attr=1`.
 
 **Secondary indirect path (IOKit / pmap wrapper, `27.3` VA `0xfffffff00a9412ec`):**
 - Takes `x0 = pmap` (compared against global `[0xfffffff007c787a0]`), `x1 = addr`, `x2 = size`, `w3 = options`; returns IOKit-domain status `0xe00002c7` on precondition failure.
@@ -216,7 +224,10 @@ routine mach_make_memory_entry(
 
 ### Honest open items (do NOT overclaim)
 1. **Unconfirmed linkage**: SL4TER's code is unpublished. This repository does not claim with certainty that his exploit calls `mach_make_memory_entry` `MAP_MEM_ONLY` (or the `0xa9412ec` wrapper).
-2. **Object-handle reachability for UAT-mapped pages**: To trigger the `wimg` change on a physical page that is *currently* UAT-mapped via `mach_make_memory_entry`, one must pass a `parent_handle` named entry that wraps that page's backing `vm_object` and satisfies `ne_flags` bit12 (`0x1000`) and bit9 (`0x200`) / permission checks. How a userland process obtains such a named entry over GPU/IOSurface-backed pages (versus using Terminus kernel R/W to set up or fake the named-entry state) still needs full offline tracing. The exact setter of `ne_flags` bit9 (`0x200`) in `mach_make_memory_entry` has not been fully labeled here.
+2. **Object-handle reachability for UAT-mapped pages — offline logic largely closed, MIG/runtime acceptance still untested**:
+   - Offline we now know `ne_flags` bit9 (`0x200`) is simply **`VM_PROT_WRITE` (`2`) in `ne_flags` bits 8..10** (set from `permission & 7` at named-entry creation), `ne_flags` low byte is the stored initial `MAP_MEM_*` mode, and `ne_flags` bit12 (`0x1000`) is set on non-`MAP_MEM_VM_SHARE` named entries. The named-entry→`vm_object` helper (`0xfffffff00a2aa7dc` in `24A437`) unwraps `[ne+0x10]`'s backing `vm_object` — **the same `vm_object` backing the mapping, not a private copy**.
+   - Therefore the *intended* userland two-step flow is: (Step 1) `mach_make_memory_entry(mach_task_self(), &size, mapped_addr_of_buffer, (VM_PROT_READ|VM_PROT_WRITE) | SET_MAP_MEM(initial_mode, 0), &parent_port, MACH_PORT_NULL)` (no `MAP_MEM_ONLY` in step 1!) to create a `parent_handle` named entry over an already-mapped buffer address (e.g. a `MTLBuffer.contents` pointer or mapped `IOSurface` region that is simultaneously UAT-mapped by GPU); (Step 2) `mach_make_memory_entry(..., (VM_PROT_READ|VM_PROT_WRITE) | MAP_MEM_ONLY | SET_MAP_MEM(target_mode, 0), &out_port, parent_port)` with a different `target_mode`.
+   - What is still unverified without running code: (a) whether MIG/type checks in Step 1 accept `IOSurface` / Metal `MTLBuffer` backing memory objects (zone/kobject type `0x13` checked in the named-entry helper) and return a usable named-entry port with those exact `ne_flags` on real hardware; (b) whether SPTM's function `0x15` batch handler itself rejects or ignores cache-attribute changes for frames currently mapped in UAT, or applies them in a way that leaves a stale/coherency-broken UAT translation.
 3. **Primitive → page-table write chain**: Turning the memory-type/attribute desync into a controlled overwrite of an SPTM-protected live PTE requires precise cache/TLB/DMA sequencing that has not been developed or tested here.
 
 ---
@@ -225,6 +236,7 @@ routine mach_make_memory_entry(
 
 - **On iOS 27.3+, triggering this transition causes a hard kernel panic (denial of service).** Apple chose a panic tripwire, not a graceful fallback. It is a *mitigation of an exploit primitive*, not a feature to call on 27.3.
 - **On iOS 27.0 – 27.2.1**, invoking the `wimg` change itself will not hit the 27.3 panic string, **but driving memory-type aliasing against live UAT mappings can still trigger SPTM violation panics, GPU/DART faults, or kernel panics (unexpected device reboot)**.
+- **Never pass `parent_handle = MACH_PORT_NULL` (`0`) together with `MAP_MEM_ONLY` (`0x10000`).** In both `24A437` (`0xfffffff00a2c409c`) and `27.3` (`0xfffffff00a3...`), `MAP_MEM_ONLY` dereferences `[parent_named_entry + 0x30]` (`ldr w8, [x19, #0x30]`) **without a preceding NULL check on `x19`** (when `parent_handle` is `MACH_PORT_NULL`, `x19` is `0`). Passing `MAP_MEM_ONLY | (MACH_PORT_NULL)` therefore risks an **immediate kernel data-abort / NULL-pointer panic at address `0x30`** — an independent self-inflicted panic, not the target primitive.
 - Do not run untested cache-aliasing experiments on a device you cannot afford to reboot or lose data on.
 
 ---

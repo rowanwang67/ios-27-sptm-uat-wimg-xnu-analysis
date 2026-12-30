@@ -66,5 +66,16 @@
       "On 27.0 24A437 the guard is absent so changing wimg itself would NOT trigger this specific panic, but exploiting memory-type aliasing against SPTM/UAT/GPU can still trigger SPTM violation panics, DART faults, or GPU restarts. Any on-device test is strictly gated by user iron rules (no AI-initiated panic/reboot, unsafe_krw=false unless user explicitly amends).",
       "Full chain may require Terminus kernel R/W (which uses unsafe_krw-style primitives / kernel r/w) plus UAT page mapping via GPU/IOSurface and a specific cache-mode change path."
     ]
+  },
+  "24A437_exact_verified_addendum": {
+    "mme_internal": "0xfffffff00a2c3e48",
+    "map_mem_only_tbnz": "0xfffffff00a2c3ea4 -> 0xfffffff00a2c4030",
+    "ne_flags_check": "0xfffffff00a2c409c ldr w8,[x19,#0x30]; 0x2c40a0 tbnz w8,#0xc (NO null check on x19 -> MACH_PORT_NULL with MAP_MEM_ONLY risks NULL+0x30 panic)",
+    "map_mem_extract": "0xfffffff00a2c40d0 lsr w22,w3,#0x18; 0x2c40d4..0x2c40e4 check mode==ne_flags_lowbyte or ne_flags bit9 0x200 (VM_PROT_WRITE in bits 8..10), else ret 0x11",
+    "named_entry_to_vm_object": "call 0xfffffff00a2aa7dc at 0xfffffff00a2c4108",
+    "vm_object_wimg_byte_offset_24A437": "0xa6 (ldrb [x0,#0xa6])",
+    "table_va_and_index": "0xfffffff007011618, index (w22-1): mode1->0x80, mode2->7, mode3->11, mode4->6, mode5->18, mode6->39, mode7->22, mode8->46, mode9->38",
+    "non_mutation_branches": "cbz w22 at 0xfffffff00a2c42f0 (NOOP skip); b.eq at 0xfffffff00a2c4300 (same wimg skip)",
+    "setter_calls": "0xfffffff00a2c4314 (MAP_MEM_ONLY path) and 0xfffffff00a2c4b08 (other path) -> 0xfffffff00a2d2fdc -> pmap_batch_set_cache_attributes_internal 0xfffffff00a341f58 at 0xfffffff00a2d3088"
   }
 }

@@ -70,7 +70,7 @@ if ((page->flags_38 & 0x8000) && (sptm_global_flag & 1)) {
 - `mach_make_memory_entry` 内部主体 `0xfffffff00a2c3e48`
 - 在 `0xfffffff00a2c4b08` 调用 `vm_object` 缓存属性设置函数 `0xfffffff00a2d2fdc`
 - 后者在 `0xfffffff00a2d3088` 调用 `pmap_batch_set_cache_attributes_internal`（`0xfffffff00a341f58`，`update_pp_attr=1`）
-- `24A437` 中 9 字节 `MAP_MEM` 映射表 VA `0xfffffff007011618` = `{0x80, 7, 11, 6, 18, 39, 22, 46, 38}`（`w22=1..9` 取后 8 项，`0` 取 `0x80`）。
+- `24A437` 中 9 字节 `MAP_MEM` 映射表 VA `0xfffffff007011618` = `{0x80, 7, 11, 6, 18, 39, 22, 46, 38}`（`w22=1..9` 按下标 `w22-1` 取 `{128,7,11,6,18,39,22,46,38}`，`w22=0` 默认 `0x80` 且跳过 setter）。
 
 在 27.3 同函数中核实的前置条件：`MAP_MEM_ONLY` 分支要求 `size` 对齐非空、不带 `0x900000` 冲突位，`parent_handle` 对应命名项 `ne_flags`（`[ne+0x30]`）**bit12（`0x1000`）置位**（非 `MAP_MEM_VM_SHARE` 创建的命名项）并通过 `ne_flags` bit9（`0x200`）/权限字节检查。
 
@@ -98,3 +98,18 @@ if ((page->flags_38 & 0x8000) && (sptm_global_flag & 1)) {
 ipsw kernel extract kernelcache.release.iphone14b com.apple.kernel -o ./out
 python3 scripts/verify_wimg_guard.py ./out/com.apple.kernel
 ```
+
+
+---
+
+## 补充（纯离线 `24A437` 指令级闭环追加提交）
+
+1. **`24A437` 上 `MAP_MEM_ONLY` 完整链（全部在本机精确内核二进制直接核对）**：
+   - MME 内部主体 `0xfffffff00a2c3e48`；`0xfffffff00a2c3ea4` `tbnz w3, #0x10` → `0xfffffff00a2c4030`。
+   - 检查命名项 `ne_flags`（`[x19+0x30]`）bit12 `0x1000`（`0x2c409c..0x2c40a0`）；`lsr w22, w3, #0x18` 后要求 `w22 == (ne_flags & 0xff)` 或 bit9 `0x200`（`0x2c40d0..0x2c40e4`），否则返回 `0x11`。
+   - 经 `0xfffffff00a2aa7dc`（调用点 `0x2c4108`）取出命名项背后的 **`vm_object`（同一个底层对象，非拷贝页）**；`24A437` 中 `vm_object` 当前 `wimg` 字节偏移为 **`+0xa6`**（27.3 是 `+0xae`）。
+   - 表 `0xfffffff007011618`（下标 `w22-1`）：`MAP_MEM_NOOP(0)` 不改；`COPYBACK(1)→0x80`、`IO(2)→7`、`WTHRU(3)→11`、`WCOMB(4)→6`、`INNERWBACK(5)→18`、`POSTED(6)→39`、`RT(7)→22`、`POSTED_REORDERED(8)→46`、`POSTED_COMBINED_REORDERED(9)→38`。
+   - `w22==0`（`0x2c42f0 cbz w22`）或 `new_wimg == 当前 wimg`（`0x2c4300 b.eq`）都**跳过**修改器；否则在 **`0xfffffff00a2c4314`** 调 `0xfffffff00a2d2fdc(vm_object, new_wimg)`，后者在 `0xfffffff00a2d3088` 调 `pmap_batch_set_cache_attributes_internal`（`0xfffffff00a341f58`）。另一处调用点为 `0xfffffff00a2c4b08`（同一函数另一分支；其对应的 27.3 代码块 `0x3369f0` 要求有效写权限位 `w24` bit1 且非 `MAP_MEM_VM_SHARE`）。
+   - `ne_flags` 来源（`0x2c4ae4..0x2c4af8`）：bits 8..10 = `permission & 7`（所以创建命名项时传 `VM_PROT_READ|VM_PROT_WRITE = 3` 就会置位 bit9 `0x200`），低字节 = `permission >> 24`（初始缓存模式）；非 `MAP_MEM_VM_SHARE` 时创建即置 `0x1000`。
+2. **两步用户态调用形态（逻辑已闭合，真机 MIG 接受度未测）**：先不带 `MAP_MEM_ONLY` 在自己已映射的 buffer 地址上建命名项 `parent_port`（低 3 位权限传 `3`），再带 `MAP_MEM_ONLY` 和另一个 `MAP_MEM_*` 模式以 `parent_handle = parent_port` 调用。
+3. **重大安全警告（离线发现的独立 panic 雷）**：`MAP_MEM_ONLY` 分支在 `24A437` `0xfffffff00a2c409c` **无 NULL 判空地直接解引用 `[x19+0x30]`**。若 `parent_handle` 传 `MACH_PORT_NULL`（`0`），`x19=0` 会读地址 **`0x30`**，**直接引发内核空指针解引用 panic**！测试时 `MAP_MEM_ONLY` 绝不能配 `MACH_PORT_NULL`。
