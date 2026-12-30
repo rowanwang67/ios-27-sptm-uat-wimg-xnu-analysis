@@ -1,0 +1,70 @@
+{
+  "timestamp": "2026-12-30 23:26:16",
+  "scope": "Pure offline static reverse engineering of XNU kernelcache (iPhone14,7 / T8110). No phone contact, no 8975, unsafe_krw untouched.",
+  "binaries": {
+    "27.0_24A437_com.apple.kernel_sha256": "0c6ac22c2ee2cbd18f3003580d92e0edfe48ee19c09bcc901348d489f54d3b19",
+    "27.0_24A437_kernelcache_dec_sha256": "0225a7b55c48fcb904e20a671b51b4fb343c1176f153797132474857198660db",
+    "27.2_24B119_kernelcache_dec_sha256": "c81fb9d291cb4e0d8cca512724079da21bc3d6460d37d6f3a4831116af8b410a",
+    "27.2.1_24B156_kernelcache_dec_sha256": "3bdfeb700abb35393b185234acc5ee95b153be8c5cbc2f55fcc01dd7f83a9b6b",
+    "27.3_24C69_com.apple.kernel_sha256": "17f79ff3ec08d318dd7bbb108219926228666e79f40ffb142526e319a1fbf2a5",
+    "build_dates": {
+      "27.0": "Thu Aug 13 21:40:46 PDT 2026 xnu-13432.2.10~2",
+      "27.2.1": "Tue Oct 13 21:26:30 PDT 2026 xnu-13432.42.3~28",
+      "27.3": "Sat Nov 14 17:35:48 PST 2026 xnu-13432.62.1~10"
+    }
+  },
+  "string_presence_pmap_uat_wimg_panic": {
+    "27.0_24A437": 0,
+    "27.2_24B119": 0,
+    "27.2.1_24B156": 0,
+    "27.3_24C69": 1
+  },
+  "func_addrs": {
+    "27.0_pmap_batch_set_cache_attributes_internal": "0xfffffff00a341f58 (size 0x1990)",
+    "27.3_pmap_batch_set_cache_attributes_internal": "0xfffffff00a3b58d4 (size 0x1a6c)",
+    "27.3_guard_site": "0xfffffff00a3b5e1c..0xfffffff00a3b5e6c",
+    "27.3_panic_block": "0xfffffff00a3b7148..0xfffffff00a3b7184 (line 0x3257=12887 pmap.c, fmt VA 0xfffffff007055462)",
+    "sptm_paddr_is_inflight_wrapper": "0xfffffff00aa823ac",
+    "sptm_paddr_is_last_mapping_wrapper": "0xfffffff00aa82144 (selector w1=0 checks SPTM frame refcnt fields == 0)",
+    "sptm_wait_inflight_helper": "0xfffffff00a3bcf58 (loops while inflight!=0 calling 0xa260280)",
+    "panic_core_call": "0xfffffff00aa8bed0 -> 0xfffffff00a2434d0 (noreturn panic)",
+    "global_sptm_flag_byte": "0xfffffff007c01e18 (__DATA_CONST, bit0 gated, initialized 0 in file and set at boot)",
+    "24A437_mach_make_memory_entry_internal": "0xfffffff00a2c3e48",
+    "24A437_vm_object_wimg_setter": "0xfffffff00a2d2fdc (called from MME at 0xfffffff00a2c4b08)",
+    "24A437_call_to_pmap_batch": "0xfffffff00a2d3088 (calls 0xfffffff00a341f58 with update_pp_attr=1)",
+    "24A437_map_mem_wimg_table": "0xfffffff007011618 (9 bytes = 128,7,11,6,18,39,22,46,38)"
+  },
+  "hex_bytes": {
+    "27.3_guard_0x5e18_0x5e6c": "f33f40f98802783668c2fe900861783928020036bf031738a14302d1e00317aa5d311b94c0a10035a8035738c83f0037bf3903d5bf031738a24302d1e00317aa01008052ba301b94e0a10035a803573808970036",
+    "27.3_panic_0x7148_0x7184": "e84a8652e81b00f9e864feb0091d1591e84340f9e82702a9e83b40f9f32301a9e864fed008e51091e9031caae064fed000881191e82700a954531b94",
+    "27.0_no_guard_0x42460_0x424c4": "e9c3fed029a94db989010034e95340f9291d00123fb900710801005429008052ea1b40f92921ca9a0a1080d20a18c8f23f010aea019d0054e96f40b949010034e90308aa0a651a12eb3f40b94a010b2a8be100916a7da9483f21286be80309aa21ffff54"
+  },
+  "user_reachable_paths": {
+    "mach_make_memory_entry_internal": {
+      "func": "0xfffffff00a335cec (vm_memory_entry.c, MIG callers at 0xa2db370/0xa2eaa04/0xa2eb1c0 etc.)",
+      "wimg_derivation": "map_flags (arg w3) >> 24 byte (w22) indexes table at 0xfffffff007011788 = [128, 7, 11, 6, 18, 39, 22, 46, 38] (for w22=1..9; default 0x80) at 0xfffffff00a336150..0x336174",
+      "conditions": "target vm_object wimg ([obj+0xae]) != new_wimg; named-entry [+0x31] bit1 set (0x336194-0x336198); permission check at 0x335f74-0x335f88 (map_flags>>24 vs allowed mask)",
+      "call": "0xfffffff00a336408 mov x0,x24(obj); mov x1,x20(new_wimg); bl 0xfffffff00a3452e0 -> 0xfffffff00a3b58d4 (update_pp_attr=1)"
+    },
+    "pmap_iokit_indirect_wrapper": {
+      "func": "0xfffffff00a9412ec (pmap ptr arg x0 != [0xfffffff007c787a0], addr x1, size x2, opts w3; IOKit err 0xe00002c7)",
+      "wimg_derivation": "w3 low 4 bits (ubfiz w21,w3,#8,#4 -> ubfx w8,w20,#8,#4 in 0xa3832a4) minus 1 indexes 7-entry table at 0xfffffff007011a00 = [7,11,2,6,18,39,22]",
+      "call": "bl 0xa3832a4 at 0xfffffff00a941404 -> bl pmap_batch_set_cache_attributes_internal at 0xfffffff00a383350 (update_pp_attr=1)"
+    }
+  },
+  "assessment": {
+    "status": "STRONG CANDIDATE, NOT YET PROVEN to be SL4TER's exact bug",
+    "why_fit": [
+      "Pure XNU fix, zero SPTM firmware binary fix (SPTM 27.2==27.2.1 and 27.3 only adds boot-only REMAP_REGION_RNX) — matches opa334 statement that SL4TER bug is NOT the b3 H-Dekker SPTM diff bug.",
+      "Present on 27.0 (24A437), 27.2 (24B119), 27.2.1 (24B156); FIRST appears in 27.3 (built Nov 14 2026). Explains why SL4TER (tested only 27.0.1) guessed \"<27.2 unsure / possibly lower\" — his version guess was conservative and missed that the fix landed in 27.3.",
+      "Bug primitive = changing CPU page cache attributes (wimg) of a physical page that still has active SPTM-tracked (UAT/GPU) mappings, without unmapping/invalidating UAT first -> memory-type aliasing / cache coherence / stale GPU translation primitive, classic building block for SPTM page-table/PTE attacks (consistent with Terminus KRW + SPTM bypass chain and public chatter about modifying a live PTE via GPU).",
+      "A15 T8110 (iPhone14,7 24A437) has identical code without the guard (exact same com.apple.kernel SHA verified from official 24A437 IPSW), and A15 uses SPTM UAT (EP0-EP12 verified previously)."
+    ],
+    "caveats": [
+      "SL4TER code/PoC still unpublished (as of 2026-12-30). No public confirmation linking his exploit to wimg/pmap_batch_set_cache_attributes_internal.",
+      "27.3 mitigation is a PANIC tripwire (not silent fix): triggering this state transition on 27.3 panics the device (DoS), proving Apple chose to hard-crash rather than support changing wimg on UAT-mapped pages.",
+      "On 27.0 24A437 the guard is absent so changing wimg itself would NOT trigger this specific panic, but exploiting memory-type aliasing against SPTM/UAT/GPU can still trigger SPTM violation panics, DART faults, or GPU restarts. Any on-device test is strictly gated by user iron rules (no AI-initiated panic/reboot, unsafe_krw=false unless user explicitly amends).",
+      "Full chain may require Terminus kernel R/W (which uses unsafe_krw-style primitives / kernel r/w) plus UAT page mapping via GPU/IOSurface and a specific cache-mode change path."
+    ]
+  }
+}

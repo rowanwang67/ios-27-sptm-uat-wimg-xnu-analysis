@@ -1,0 +1,100 @@
+# iOS 27.3 新增 `pmap_check_uat_wimg_change` 硬守卫：纯离线二进制差分逆向报告
+
+[English README](README.md) · [独立校验脚本](scripts/verify_wimg_guard.py) · [证据 JSON 与哈希](evidence/wimg_uat_evidence.json)
+
+> **核心结论（纯离线机器码证据）**
+> iOS **27.3**（内核编译时间 **2026-11-14**，`xnu-13432.62.1~10`）在 `pmap.c` 的 **`pmap_batch_set_cache_attributes_internal`** 里**首次**内联加入了一个守卫：如果目标物理页在 SPTM 帧表里**仍有映射引用（`sptm_paddr_is_last_mapping` 判定引用计数非零，可能仍被 GPU UAT 页表映射）**，直接触发**不可返回的 `_panic`**。
+>
+> 该守卫在 **`27.0` `24A437`、`27.2` `24B119`、`27.2.1` `24B156` 中完全不存在**（已直接从苹果官方 IPSW 的 `iPhone14,7` `kernelcache.release.iphone14b` 核验）。
+
+## 0. 诚实声明与归属（必读）
+
+- **我们没有绕过 SPTM，也绝不冒称首个 SPTM 绕过。** 本仓库全部成果来自纯本地离线反汇编，**零真机测试**。
+- **这是 SL4TER 那个“非 b3 diff”洞的强候选修复点，尚未 100% 钉死**：因为 SL4TER 与 Dopamine 官方尚未公开源码。是否就是同一个洞，等官方发码后可立刻交叉裁决。
+- **不含可运行的 SPTM 绕过 PoC**，只提供精确地址、机器码、调用链与反编译伪码。
+- **外部成果归属**：SPTM 绕过由 **SL4TER（`@S14T3R`）** 公开演示（iPhone 16 Pro / iOS 27.0.1）；**Johnny（`@0xjohnny`，Terminus / Revealer 团队）** 配合 Terminus 真机背书（已测 A16/A18）；**opa334（Dopamine 作者）** 澄清“不是 b3 diff 那个洞，是另一个不同的 bug”。本仓库的 XNU 差分、地址定位与机制分析均为我们独立离线完成。
+
+## 1. 版本存在性矩阵（iPhone14,7 / A15 T8110）
+
+| 版本 | Build | `wimg` panic 字符串计数 | 守卫是否存在 |
+|---|---|---|---|
+| 27.0 | **`24A437`** | **0** | **无** |
+| 27.2 | `24B119` | **0** | **无** |
+| 27.2.1 | `24B156` | **0** | **无** |
+| 27.3 | `24C69` | **1** | **有（硬 panic）** |
+
+- `24A437` `com.apple.kernel` SHA-256：`0c6ac22c2ee2cbd18f3003580d92e0edfe48ee19c09bcc901348d489f54d3b19`
+- `27.3` `com.apple.kernel` SHA-256：`17f79ff3ec08d318dd7bbb108219926228666e79f40ffb142526e319a1fbf2a5`
+- 在 `27.2.1 → 27.3` 全 kernelcache 新增的 1,219 个字符串中，与 `pmap`/`UAT`/`wimg`/`SPTM` 相关的功能性安全守卫**仅此一处**。
+
+## 2. 函数地址与补丁语义
+
+| 项目 | 27.0 `24A437` | 27.3 `24C69` |
+|---|---|---|
+| `pmap_batch_set_cache_attributes_internal` | `0xfffffff00a341f58`（大小 `0x1990`） | `0xfffffff00a3b58d4`（大小 `0x1a6c`） |
+| 新增守卫代码段 | 无 | `0xfffffff00a3b5e18..0xfffffff00a3b5e6c` |
+| 新增 panic 块 | 无 | `0xfffffff00a3b7148`（`pmap.c` 行 `12887`） |
+
+**旧系统（含本机 `24A437`）做什么：**
+1. 直接 `cash` CAS 改写 `vm_page+0x38` 低 6 位的 `wimg` 位；
+2. 更新 CPU PTE 缓存属性；
+3. 通过包装函数 `0xfffffff00aa82f88` 执行 **`mov x16, #0x15`（SPTM 函数号 21）→ `GENTER`（指令字 `0x00201420`）或 `hvc #0`**，把缓存属性更新批**直接下发给 SPTM**；
+4. **全程不检查该物理页是否仍被 UAT（GPU 页表）映射。**
+
+**27.3 新增守卫逻辑（等价伪码）：**
+```c
+if ((page->flags_38 & 0x8000) && (sptm_global_flag & 1)) {
+    bool inflight = false;
+    sptm_paddr_is_inflight(paddr, &inflight);      // 0xaa823ac
+    if (inflight) {
+        wait_for_sptm_paddr_not_inflight(paddr);   // 0xa3bcf58 循环等待 inflight 清零
+    }
+    __asm__ volatile("dmb ishld");
+    bool last_mapping = false;
+    sptm_paddr_is_last_mapping(paddr, 0, &last_mapping); // 0xaa82144：查 SPTM 帧映射计数是否为 0
+    if (!(last_mapping & 1)) {
+        _panic("%s: changing cache attributes of page that may be UAT-mapped, ...",
+               "pmap_batch_set_cache_attributes_internal");
+    }
+}
+```
+`0xfffffff00aa8bed0` 为不可返回的 `_panic`（内部调用 `0xa2434d0`）。
+
+## 3. 用户态可达接口：`mach_make_memory_entry` 的 `MAP_MEM_ONLY`
+
+公开头文件 `mach/memory_object_types.h`：
+- `GET_MAP_MEM(flags) = (flags >> 24) & 0xFF`、`SET_MAP_MEM(caching, flags)`：即 `permission` 参数高字节的缓存模式 `MAP_MEM_COPYBACK=1`、`MAP_MEM_IO=2`、`MAP_MEM_WTHRU=3`、`MAP_MEM_WCOMB=4`、`MAP_MEM_INNERWBACK=5`、`MAP_MEM_POSTED=6`、`MAP_MEM_RT=7`、`MAP_MEM_POSTED_REORDERED=8`、`MAP_MEM_POSTED_COMBINED_REORDERED=9`。
+- **`MAP_MEM_ONLY = 0x010000`**：SDK 官方注释 **`/* change processor caching */`**，且属于 **`MAP_MEM_FLAGS_USER`**（用户态可用标志白名单）。
+
+机器码验证的 `24A437` 精确调用链：
+- `mach_make_memory_entry` 内部主体 `0xfffffff00a2c3e48`
+- 在 `0xfffffff00a2c4b08` 调用 `vm_object` 缓存属性设置函数 `0xfffffff00a2d2fdc`
+- 后者在 `0xfffffff00a2d3088` 调用 `pmap_batch_set_cache_attributes_internal`（`0xfffffff00a341f58`，`update_pp_attr=1`）
+- `24A437` 中 9 字节 `MAP_MEM` 映射表 VA `0xfffffff007011618` = `{0x80, 7, 11, 6, 18, 39, 22, 46, 38}`（`w22=1..9` 取后 8 项，`0` 取 `0x80`）。
+
+在 27.3 同函数中核实的前置条件：`MAP_MEM_ONLY` 分支要求 `size` 对齐非空、不带 `0x900000` 冲突位，`parent_handle` 对应命名项 `ne_flags`（`[ne+0x30]`）**bit12（`0x1000`）置位**（非 `MAP_MEM_VM_SHARE` 创建的命名项）并通过 `ne_flags` bit9（`0x200`）/权限字节检查。
+
+另有一条 IOKit/pmap 间接调用包装器（27.3 VA `0xfffffff00a9412ec`），以 `opts w3` 低 4 位选 `{7, 11, 2, 6, 18, 39, 22}` 表项，同样调入 `pmap_batch_set_cache_attributes_internal`。
+
+## 4. 为什么吻合 SL4TER 的洞，以及尚未闭合的边界
+
+**吻合点：**
+1. 补丁纯在 **XNU**，不在 SPTM 固件（27.2==27.2.1 SPTM 逐字节相同，27.3 只加启动期 `REMAP_REGION_RNX`），也不在 b3 H-Dekker 簇——正符合 opa334“另一个不同的 bug”。
+2. **完美解释 SL4TER 的版本低估**：他只测过 `27.0.1`，猜“可能到 27.2 可能更低”。实际 `27.2`、`27.2.1` 都没修，直到 **`27.3`** 才补。若这就是他的洞，27.2/27.2.1 其实依然脆弱。
+3. 内存属性别名（CPU 改缓存属性而 GPU UAT 映射仍在）/ 缓存一致性破口，是 GPU DMA 干扰活页表的经典原语，符合 Terminus KRW + SPTM 绕过的组合形态。
+
+**未闭合（绝不吹牛）：**
+- 未证实 SL4TER 用的就是这条 `wimg` 路径（代码未公开）。
+- 对“**当前已被 UAT 映射**”的页，用 `mach_make_memory_entry` 触发还需拿到一个包装了该底层 `vm_object` 且满足 `ne_flags` bit12/bit9 条件的 `parent_handle` 命名项：纯用户态如何为 GPU/IOSurface 页拿到这种命名项（或需 Terminus KRW 配合伪造/设置）仍需继续离线追（`ne_flags` bit9 `0x200` 的精确写入来源也尚未完全标注）。
+- 从缓存属性不同步走到可控覆写 SPTM 保护页表活 PTE 的精确时序未做验证。
+
+## 5. 安全警告与自测方法
+
+- **在 27.3 上触发该路径 = 直接内核 panic 重启（DoS）**，因为 Apple 用的是 panic 绊线。
+- **在 27.0–27.2.1 上**，虽然改 `wimg` 不触发这条新 panic，但围绕 UAT 映射做内存别名实验仍可能引发 SPTM violation panic、GPU/DART 错误或内核 panic。不要在不能承受重启的设备上盲试。
+
+自测命令（对任意 `com.apple.kernel` 均可运行）：
+```bash
+ipsw kernel extract kernelcache.release.iphone14b com.apple.kernel -o ./out
+python3 scripts/verify_wimg_guard.py ./out/com.apple.kernel
+```
